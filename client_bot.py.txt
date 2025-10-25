@@ -1,0 +1,114 @@
+
+import logging
+import os
+import gspread
+from oauth2client.service_account import ServiceAccountCredentials
+from telegram import Update, ReplyKeyboardMarkup
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes, ConversationHandler
+
+# Настройка логирования
+logging.basicConfig(level=logging.INFO)
+
+# Подключаем Google Sheets
+scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
+credentials_json = os.getenv("GOOGLE_CREDENTIALS")
+import json
+creds_dict = json.loads(credentials_json)
+creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
+client = gspread.authorize(creds)
+sheet = client.open_by_key(os.getenv("SPREADSHEET_ID")).sheet1
+
+# Состояния для диалога
+(VIN, BRAND_MODEL, PROBLEM, CATEGORY, PHONE, URGENCY) = range(6)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Привет! 👋 Я бот AutoGenius.\n"
+        "Я помогу тебе оформить заявку на ремонт авто.\n"
+        "Введите VIN номер автомобиля:"
+    )
+    return VIN
+
+async def vin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["vin"] = update.message.text
+    await update.message.reply_text("Отлично! Теперь введи марку и модель авто:")
+    return BRAND_MODEL
+
+async def brand_model(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["brand_model"] = update.message.text
+    reply_keyboard = [["Ходовая/двигатель", "Шины/диски/развал", "Малярные", "Другое"]]
+    await update.message.reply_text(
+        "Выбери категорию ремонта:",
+        reply_markup=ReplyKeyboardMarkup(reply_keyboard, one_time_keyboard=True)
+    )
+    return CATEGORY
+
+async def category(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["category"] = update.message.text
+    await update.message.reply_text("Опиши причину поломки:")
+    return PROBLEM
+
+async def problem(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["problem"] = update.message.text
+    await update.message.reply_text("Укажи номер телефона для связи:")
+    return PHONE
+
+async def phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["phone"] = update.message.text
+    reply_keyboard = [["✅ Да", "❌ Нет"]]
+    await update.message.reply_text(
+        "Готов доплатить за срочность?",
+        reply_markup=ReplyKeyboardMarkup(reply_keyboard, one_time_keyboard=True)
+    )
+    return URGENCY
+
+async def urgency(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["urgency"] = update.message.text
+
+    # Уникальный номер заявки
+    import random
+    order_id = f"AG-{random.randint(10000,99999)}"
+
+    # Сохраняем данные
+    data = [
+        order_id,
+        context.user_data["vin"],
+        context.user_data["brand_model"],
+        context.user_data["category"],
+        context.user_data["problem"],
+        context.user_data["phone"],
+        context.user_data["urgency"]
+    ]
+    sheet.append_row(data)
+
+    await update.message.reply_text(
+        f"✅ Заявка создана!\nНомер заявки: {order_id}\n"
+        f"Мастер скоро свяжется с тобой 📞"
+    )
+    return ConversationHandler.END
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Заявка отменена.")
+    return ConversationHandler.END
+
+def main():
+    app = ApplicationBuilder().token(os.getenv("TELEGRAM_BOT_TOKEN")).build()
+
+    conv_handler = ConversationHandler(
+        entry_points=[CommandHandler("start", start)],
+        states={
+            VIN: [MessageHandler(filters.TEXT & ~filters.COMMAND, vin)],
+            BRAND_MODEL: [MessageHandler(filters.TEXT & ~filters.COMMAND, brand_model)],
+            CATEGORY: [MessageHandler(filters.TEXT & ~filters.COMMAND, category)],
+            PROBLEM: [MessageHandler(filters.TEXT & ~filters.COMMAND, problem)],
+            PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, phone)],
+            URGENCY: [MessageHandler(filters.TEXT & ~filters.COMMAND, urgency)],
+        },
+        fallbacks=[CommandHandler("cancel", cancel)],
+    )
+
+    app.add_handler(conv_handler)
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
